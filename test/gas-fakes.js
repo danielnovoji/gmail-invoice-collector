@@ -372,11 +372,22 @@ function createEnv(opts = {}) {
     const id = folderByPath(p);
     return id ? env.files.filter((f) => f.parents.includes(id) && f.mimeType !== 'application/vnd.google-apps.folder').map((f) => f.name).sort() : [];
   };
+  // Every file at any depth below a folder path.
+  const filesUnder = (p) => {
+    const root = folderByPath(p);
+    if (!root) return [];
+    const isFolder = (f) => f.mimeType === 'application/vnd.google-apps.folder';
+    const out = [];
+    const walk = (id) =>
+      env.files.filter((f) => f.parents.includes(id) && !f.trashed).forEach((f) => (isFolder(f) ? walk(f.id) : out.push(f.name)));
+    walk(root);
+    return out.sort();
+  };
   const labelsOf = (id) => env.messages.get(id).msg.labelIds.map((l) => (env.labels.find((x) => x.id === l) || { name: l }).name);
   const state = () => JSON.parse(env.props.get('STATE') || 'null');
   const dateStr = (ms) => formatDate(new Date(ms), TZ, 'yyyy-MM-dd');
 
-  return { sandbox, env, run, addMessage, labelId, folderByPath, filesIn, labelsOf, state, dateStr };
+  return { sandbox, env, run, addMessage, labelId, folderByPath, filesIn, filesUnder, labelsOf, state, dateStr };
 }
 
 module.exports = { createEnv, formatDate, parseDate, TZ, DAY, DOC_MIME, md5 };

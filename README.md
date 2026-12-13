@@ -13,9 +13,16 @@ There's no server and nothing to keep running on your computer. The script lives
 ```
 חשבוניות/
   2026-11/
-    נכנסות/   2026-11-03_עצים-בע״מ_INV-555.pdf
-    יוצאות/   2026-11-02_נגריית-כהן_חשבונית-1023.pdf
+    נכנסות/
+      חשבונית מס/        2026-11-03_עצים-בע״מ_INV-555.pdf
+      חשבונית מס קבלה/   2026-11-10_צבעי-השרון_77.pdf
+      קבלה/              2026-11-20_עצים-בע״מ_קבלה-901.pdf
+    יוצאות/
+      חשבונית מס/        2026-11-02_נגריית-כהן_חשבונית-1023.pdf
+      חשבונית מס קבלה/   2026-11-15_נגריית-כהן_חשבונית-1031.pdf
 ```
+
+Inside incoming and outgoing, each kind of document gets its own folder: חשבונית מס (tax invoice), חשבונית מס קבלה (tax invoice and receipt in one), קבלה (receipt) and חשבונית זיכוי (credit note). That makes it hard for the accountant to count a tax invoice and its later receipt twice. Anything that doesn't say what it is, like a plain "Invoice", goes into `אחר` (other).
 
 `נכנסות` is incoming (invoices you received from suppliers) and `יוצאות` is outgoing (invoices you issued). Every file is named by date, sender and the original file name, so the folder sorts itself.
 
@@ -35,6 +42,8 @@ A few details that took some thought:
 
 **Putting each invoice in the right month.** An invoice dated November 30 that shows up on December 2 belongs to November. To get that right, the script reads the date printed on the invoice. It uploads the file to Drive as a temporary Google Doc so Google's text recognition can read it, takes the date next to "תאריך" or "Date", and deletes the temporary copy. It ignores due dates, order dates and cheque dates. If it can't find a clear date it doesn't guess: it files the invoice by the day the email arrived and lists it in the monthly summary so you can check it.
 
+**Which kind of document it is.** The script reads the title on the document while it's looking for the date. "חשבונית מס / קבלה" is a tax invoice and receipt, "חשבונית מס" alone is a tax invoice, "קבלה" is a receipt, and "חשבונית זיכוי" is a credit note. The English titles work too. If the file doesn't say, it tries the file name and then the email subject. A bare "invoice" isn't enough to tell, and neither is "חשבונית מס' 77", where מס' just means "number". When one email has several documents, each one is checked on its own.
+
 **Late invoices.** The summary for a month goes out on the 5th of the next month, which gives end-of-month invoices a few days to arrive. If one arrives even later, it still goes into its own month's folder, and the next summary lists it as late so the accountant knows something was added.
 
 **Duplicates.** Suppliers sometimes send the same invoice twice. The script compares file contents, not names, so the same PDF is only saved once.
@@ -47,7 +56,7 @@ A few details that took some thought:
 
 On the 5th of each month you get an email about the previous month:
 
-- how many incoming and outgoing invoices were saved, with a link to the folder
+- how many incoming and outgoing documents of each kind were saved, with a link to the folder
 - emails that only had a link
 - late invoices that were added to earlier months
 - invoices where no date was found
@@ -80,6 +89,7 @@ All the settings are in `CONFIG` at the top of `Code.js`, each with a comment. T
 | `ACCOUNTANT_EMAIL` | empty | Who gets a copy of the monthly summary. |
 | `OUTGOING_SENDERS` | `@greeninvoice.co.il` | The address your invoicing service sends from. Check it against a real email. |
 | `MY_ADDRESSES` | empty | Other addresses of yours that might show up in Reply-To. |
+| `SPLIT_BY_TYPE` | `true` | A separate folder for each kind of document. The folder names are in `DOC_TYPE_FOLDERS`. `false` puts everything straight into incoming / outgoing. |
 | `DATE_FROM_FILE` | `true` | File by the date on the invoice. `false` files by the day the email arrived. |
 | `SUMMARY_DAY` | `5` | The day of the month the summary goes out. |
 | `SEARCH_KEYWORDS` | Hebrew and English words for invoice and receipt | What counts as a supplier invoice. |

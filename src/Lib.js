@@ -581,6 +581,41 @@ var InvoiceLib = (function () {
     return oneMonth ? { date: kept[0].iso, how: 'only' } : null;
   }
 
+  // --------------------------------------------------------- document type
+
+  var DOC_TYPES = ['taxInvoice', 'taxInvoiceReceipt', 'receipt', 'creditNote', 'other'];
+  // The title of the document, after normalizeForMatch. Longer phrases come first, so at the
+  // same spot "חשבונית מס קבלה" wins over "חשבונית מס", and "חשבונית מס זיכוי" over both.
+  var DOC_TYPE_RE = new RegExp(
+    ' (?:[' + HEBREW_PREFIXES + ']{1,2})?(?:' +
+      '(חשבונית מס ו?קבלה|tax invoice (?:and )?receipt|invoice (?:and )?receipt)' +
+      '|(חשבונית (?:מס )?זיכוי|credit (?:note|memo))' +
+      '|(חשבונית מס|tax invoice)' +
+      '|(קבלה|receipt)' +
+      ')(?= )',
+    'u'
+  );
+  var DOC_TYPE_BY_GROUP = [null, 'taxInvoiceReceipt', 'creditNote', 'taxInvoice', 'receipt'];
+
+  /**
+   * What kind of document this is: 'taxInvoice' (חשבונית מס), 'taxInvoiceReceipt'
+   * (חשבונית מס קבלה), 'receipt' (קבלה), 'creditNote' (חשבונית זיכוי) or 'other'.
+   * sources: texts to look in, most reliable first (the file's own text, its name, the
+   * email subject). The first one that names a type decides, by the type it names first.
+   * A bare "חשבונית" or "invoice" doesn't say which kind, so it doesn't decide anything.
+   */
+  function documentType(sources) {
+    var list = sources || [];
+    for (var i = 0; i < list.length; i++) {
+      // "חשבונית מס' 77" is "invoice no. 77", not a tax invoice
+      var text = String(list[i] || '').replace(/מס\s*['׳]/g, 'מספר');
+      var m = DOC_TYPE_RE.exec(normalizeForMatch(text));
+      if (!m) continue;
+      for (var g = 1; g < DOC_TYPE_BY_GROUP.length; g++) if (m[g]) return DOC_TYPE_BY_GROUP[g];
+    }
+    return 'other';
+  }
+
   // -------------------------------------------------------------- encoding
 
   /** base64url (as Gmail returns it) -> standard padded base64. */
@@ -680,6 +715,19 @@ var InvoiceLib = (function () {
       p.push('SUMMARY_DAY: מספר שלם 1-28 / integer 1-28');
     }
     if (typeof c.DATE_FROM_FILE !== 'boolean') p.push('DATE_FROM_FILE: true/false');
+    if (typeof c.SPLIT_BY_TYPE !== 'boolean') p.push('SPLIT_BY_TYPE: true/false');
+    var tf = c.DOC_TYPE_FOLDERS || {};
+    var typeNames = {};
+    DOC_TYPES.forEach(function (k) {
+      var v = tf[k];
+      if (typeof v !== 'string' || !v.trim() || /[/\\]/.test(v)) {
+        p.push('DOC_TYPE_FOLDERS.' + k + ': שם תיקייה בלי / / folder name without /');
+      } else if (typeNames[v.trim()]) {
+        p.push('DOC_TYPE_FOLDERS.' + k + ': כל סוג צריך שם אחר / each type needs a different name');
+      } else {
+        typeNames[v.trim()] = true;
+      }
+    });
     if (!(typeof c.FIRST_RUN_DAYS === 'number' && c.FIRST_RUN_DAYS % 1 === 0 && c.FIRST_RUN_DAYS >= 1 && c.FIRST_RUN_DAYS <= 365)) {
       p.push('FIRST_RUN_DAYS: מספר שלם 1-365 / integer 1-365');
     }
@@ -755,6 +803,10 @@ var InvoiceLib = (function () {
       summaryTitle: function (m) {
         return 'סיכום חשבוניות לחודש ' + m;
       },
+      docTypes: { taxInvoice: 'חשבונית מס', taxInvoiceReceipt: 'חשבונית מס קבלה', receipt: 'קבלה', creditNote: 'חשבונית זיכוי', other: 'אחר' },
+      colIncoming: 'נכנסות',
+      colOutgoing: 'יוצאות',
+      total: 'סה״כ',
       incomingCount: 'חשבוניות נכנסות שנשמרו',
       outgoingCount: 'חשבוניות יוצאות שנשמרו',
       openFolder: 'פתיחת תיקיית החודש ב-Drive',
@@ -892,6 +944,10 @@ var InvoiceLib = (function () {
       summaryTitle: function (m) {
         return 'Invoice summary for ' + m;
       },
+      docTypes: { taxInvoice: 'Tax invoice', taxInvoiceReceipt: 'Tax invoice/receipt', receipt: 'Receipt', creditNote: 'Credit note', other: 'Other' },
+      colIncoming: 'Incoming',
+      colOutgoing: 'Outgoing',
+      total: 'Total',
       incomingCount: 'Incoming invoices saved',
       outgoingCount: 'Outgoing invoices saved',
       openFolder: "Open this month's Drive folder",
@@ -1029,6 +1085,7 @@ var InvoiceLib = (function () {
 
   /**
    * d: {monthKey, incomingCount, outgoingCount, folderUrl, incomplete, testRun,
+   *     byType:   {taxInvoice: {incoming, outgoing}, ...} or null (counts per document type),
    *     linkOnly: [{category, date, from, subject, link}],
    *     late:     [{date, month, category, from, subject, link}]  (date = invoice date, month = folder)
    *     noDate:   [{date, category, from, subject, link}]         (date = day the email arrived)
@@ -1092,16 +1149,32 @@ var InvoiceLib = (function () {
       h.push(note(T.incomplete, '#fef7e0'));
       t.push(T.incomplete, '');
     }
-    h.push(
-      table(
-        [],
-        [
-          [escapeHtml(T.incomingCount), '<b>' + Number(d.incomingCount || 0) + '</b>'],
-          [escapeHtml(T.outgoingCount), '<b>' + Number(d.outgoingCount || 0) + '</b>'],
-        ]
-      )
-    );
-    t.push(T.incomingCount + ': ' + Number(d.incomingCount || 0), T.outgoingCount + ': ' + Number(d.outgoingCount || 0));
+    var nIn = Number(d.incomingCount || 0);
+    var nOut = Number(d.outgoingCount || 0);
+    if (d.byType) {
+      var rows = [];
+      DOC_TYPES.forEach(function (k) {
+        var c = d.byType[k] || {};
+        var a = Number(c.incoming || 0);
+        var b = Number(c.outgoing || 0);
+        if (!a && !b) return;
+        rows.push([escapeHtml(T.docTypes[k]), String(a), String(b)]);
+        t.push(T.docTypes[k] + ': ' + a + ' ' + T.colIncoming + ', ' + b + ' ' + T.colOutgoing);
+      });
+      rows.push(['<b>' + escapeHtml(T.total) + '</b>', '<b>' + nIn + '</b>', '<b>' + nOut + '</b>']);
+      h.push(table(['', T.colIncoming, T.colOutgoing], rows));
+    } else {
+      h.push(
+        table(
+          [],
+          [
+            [escapeHtml(T.incomingCount), '<b>' + nIn + '</b>'],
+            [escapeHtml(T.outgoingCount), '<b>' + nOut + '</b>'],
+          ]
+        )
+      );
+    }
+    t.push(T.incomingCount + ': ' + nIn, T.outgoingCount + ': ' + nOut);
     if (d.folderUrl) {
       h.push('<p><a href="' + escapeHtml(d.folderUrl) + '">' + escapeHtml(T.openFolder) + '</a></p>');
       t.push(T.openFolder + ': ' + d.folderUrl);
@@ -1217,6 +1290,9 @@ var InvoiceLib = (function () {
     previousMonthKey: previousMonthKey,
     monthLabel: monthLabel,
     findInvoiceDate: findInvoiceDate,
+    // document types
+    DOC_TYPES: DOC_TYPES,
+    documentType: documentType,
     // encoding & storage
     normalizeBase64: normalizeBase64,
     bytesToHex: bytesToHex,

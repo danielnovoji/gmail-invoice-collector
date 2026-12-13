@@ -340,8 +340,10 @@ test('validateConfig reports bad values', () => {
   bad.EXPECTED_ACCOUNT = 'mybusiness';
   bad.SUMMARY_DAY = 31;
   bad.DATE_FROM_FILE = 'yes';
+  bad.SPLIT_BY_TYPE = 1;
+  bad.DOC_TYPE_FOLDERS.receipt = bad.DOC_TYPE_FOLDERS.taxInvoice;
   const problems = L.validateConfig(bad);
-  ['DAILY_HOUR', 'FILE_TYPES', 'ACCOUNTANT_EMAIL', 'OUTGOING_SENDERS', 'LABELS', 'FOLDERS.ROOT', 'EXPECTED_ACCOUNT', 'SUMMARY_DAY', 'DATE_FROM_FILE'].forEach((key) =>
+  ['DAILY_HOUR', 'FILE_TYPES', 'ACCOUNTANT_EMAIL', 'OUTGOING_SENDERS', 'LABELS', 'FOLDERS.ROOT', 'EXPECTED_ACCOUNT', 'SUMMARY_DAY', 'DATE_FROM_FILE', 'SPLIT_BY_TYPE', 'DOC_TYPE_FOLDERS.receipt'].forEach((key) =>
     assert.ok(problems.some((p) => p.indexOf(key) === 0), key + ' not reported in ' + JSON.stringify(problems))
   );
 });
@@ -378,7 +380,51 @@ test('findInvoiceDate gives up rather than guess', () => {
   assert.equal(f('תאריך: 30/11/2026', 'not-a-date'), null);
 });
 
+// ----------------------------------------------------------- document type
+
+test('documentType tells a tax invoice, a tax invoice/receipt, a receipt and a credit note apart', () => {
+  const t = (...sources) => L.documentType(sources);
+  assert.equal(t('חשבונית מס / קבלה 20931'), 'taxInvoiceReceipt');
+  assert.equal(t('חשבונית מס-קבלה'), 'taxInvoiceReceipt');
+  assert.equal(t('חשבונית מס וקבלה'), 'taxInvoiceReceipt');
+  assert.equal(t('Tax Invoice/Receipt #4'), 'taxInvoiceReceipt');
+  assert.equal(t('חשבונית מס 555'), 'taxInvoice');
+  assert.equal(t('חשבונית מס מס׳ 77'), 'taxInvoice');
+  assert.equal(t('קבלה 901\nעבור חשבונית מס 555'), 'receipt', 'the title comes first');
+  assert.equal(t('חשבונית מס 555\nמסמך זה לא ישמש כקבלה'), 'taxInvoice');
+  assert.equal(t('חשבונית מס זיכוי 12'), 'creditNote');
+  assert.equal(t('Credit note CN-3'), 'creditNote');
+  assert.equal(t('Receipt from Stripe'), 'receipt');
+});
+
+test('documentType does not guess from a bare "invoice", and falls back to the next source', () => {
+  const t = (...sources) => L.documentType(sources);
+  assert.equal(t("חשבונית מס' 77"), 'other', "מס' is short for number");
+  assert.equal(t('Invoice #123'), 'other');
+  assert.equal(t('ההזמנה התקבלה'), 'other', 'קבלה inside another word');
+  assert.equal(t('%PDF', 'inv.pdf', 'חשבונית מס קבלה 1023'), 'taxInvoiceReceipt', 'file says nothing, subject decides');
+  assert.equal(t('קבלה 77', 'doc.pdf', 'חשבונית מס 77'), 'receipt', 'the file wins over the subject');
+  assert.equal(t('', '', ''), 'other');
+});
+
 // ----------------------------------------------------------------- summary
+
+test('buildSummary counts each document type and skips types with nothing', () => {
+  const byType = {
+    taxInvoice: { incoming: 3, outgoing: 0 },
+    taxInvoiceReceipt: { incoming: 1, outgoing: 5 },
+    receipt: { incoming: 0, outgoing: 0 },
+    creditNote: { incoming: 0, outgoing: 1 },
+    other: { incoming: 0, outgoing: 0 },
+  };
+  const s = L.buildSummary({ monthKey: '2026-11', incomingCount: 4, outgoingCount: 6, byType }, 'he');
+  assert.ok(s.html.includes('<th style="padding:6px 8px;border:1px solid #dadce0;text-align:right;vertical-align:top;background:#f1f3f4">נכנסות</th>'));
+  assert.ok(s.html.includes('>חשבונית מס קבלה</td>'));
+  assert.ok(s.html.includes('>חשבונית זיכוי</td>'));
+  assert.ok(!s.html.includes('>קבלה</td>') && !s.html.includes('>אחר</td>'), 'empty types left out');
+  assert.ok(s.html.includes('<b>סה״כ</b>') && s.html.includes('<b>4</b>') && s.html.includes('<b>6</b>'));
+  assert.ok(s.text.includes('חשבונית מס: 3 נכנסות, 0 יוצאות'));
+});
 
 test('buildSummary lists late invoices and invoices with no date', () => {
   const s = L.buildSummary(

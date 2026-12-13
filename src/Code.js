@@ -33,6 +33,13 @@ const CONFIG = {
   // false = לפי היום שבו הגיע המייל.
   DATE_FROM_FILE: true,
 
+  // ---- סוג המסמך ----
+  // true = בתוך נכנסות ויוצאות של כל חודש, כל סוג מסמך נשמר בתיקייה משלו (השמות ב-DOC_TYPE_FOLDERS).
+  //        הסוג נקבע לפי הכותרת שבקובץ, ואם אין בה סוג, לפי שם הקובץ ונושא המייל.
+  //        מסמך שלא כתוב בו איזה סוג הוא (למשל רק "חשבונית" או "Invoice") נשמר ב"אחר".
+  // false = כל המסמכים ישר בתוך נכנסות / יוצאות.
+  SPLIT_BY_TYPE: true,
+
   // ---- חשבוניות נכנסות ----
   // מייל עם קובץ מצורף שמופיעה בו אחת המילים האלה (בנושא, בגוף או בשם הקובץ) נאסף כנכנסת.
   SEARCH_KEYWORDS: ['חשבונית', 'חשבונית מס', 'חשבונית מס קבלה', 'קבלה', 'invoice', 'receipt'],
@@ -67,6 +74,13 @@ const CONFIG = {
     ROOT: 'חשבוניות', // התיקייה הראשית ב-Drive
     INCOMING: 'נכנסות',
     OUTGOING: 'יוצאות',
+  },
+  DOC_TYPE_FOLDERS: {
+    taxInvoice: 'חשבונית מס',
+    taxInvoiceReceipt: 'חשבונית מס קבלה',
+    receipt: 'קבלה',
+    creditNote: 'חשבונית זיכוי',
+    other: 'אחר',
   },
   LABELS: {
     PROCESSED: 'חשבונית-נשמרה', // מייל שהקבצים שלו נשמרו
@@ -426,9 +440,11 @@ function processMessage_(ctx, id, isManual) {
   };
   plan.files.forEach(function (f) {
     var bytes = attachmentBytes_(id, f.part);
-    var dated = invoiceDate_(bytes, f.part, info.dateStr);
+    var read = readFile_(bytes, f.part.ext);
+    var dated = invoiceDate_(read, info.dateStr);
     var month = InvoiceLib.monthKey(dated.date);
-    var folder = categoryFolder_(ctx, month, plan.category);
+    var docType = CONFIG.SPLIT_BY_TYPE ? InvoiceLib.documentType([read.text, f.part.filename, info.subject]) : null;
+    var folder = targetFolder_(ctx, month, plan.category, docType);
     var existing = folderFiles_(ctx, folder);
     var wanted = dated.date === info.dateStr
       ? f.name
@@ -719,18 +735,25 @@ function categoryName_(category) {
   return category === 'outgoing' ? CONFIG.FOLDERS.OUTGOING : CONFIG.FOLDERS.INCOMING;
 }
 
-/** -> {id, path}. In a dry run nothing is created, so id may be null. */
-function categoryFolder_(ctx, month, category) {
-  var key = month + '/' + category;
-  if (ctx.folders[key]) return ctx.folders[key];
+/**
+ * ROOT/month/incoming-or-outgoing[/document type] -> {id, path}.
+ * In a dry run nothing is created, so id may be null.
+ */
+function targetFolder_(ctx, month, category, docType) {
+  var names = [month, categoryName_(category)];
+  if (docType) names.push(CONFIG.DOC_TYPE_FOLDERS[docType]);
+  var path = [CONFIG.FOLDERS.ROOT].concat(names).join('/');
+  if (ctx.folders[path]) return ctx.folders[path];
   var create = !ctx.dryRun;
-  var id = null;
-  if (ctx.rootId) {
-    if (!(month in ctx.folders)) ctx.folders[month] = childFolder_(ctx.rootId, month, create);
-    if (ctx.folders[month]) id = childFolder_(ctx.folders[month], categoryName_(category), create);
+  var id = ctx.rootId;
+  var sub = CONFIG.FOLDERS.ROOT;
+  for (var i = 0; i < names.length && id; i++) {
+    sub += '/' + names[i];
+    if (!(sub in ctx.folderIds)) ctx.folderIds[sub] = childFolder_(id, names[i], create);
+    id = ctx.folderIds[sub];
   }
-  ctx.folders[key] = { id: id, path: [CONFIG.FOLDERS.ROOT, month, categoryName_(category)].join('/') };
-  return ctx.folders[key];
+  ctx.folders[path] = { id: id || null, path: path };
+  return ctx.folders[path];
 }
 
 /** Names and MD5s of the files already in a folder, cached for the run. */
@@ -766,18 +789,26 @@ function listFiles_(folderId) {
 }
 
 /**
- * The invoice's own date, read from the file; the day the email arrived when the file has none.
+ * The file's text, read once for both its date and its document type. -> {text, error}
+ * Reading is a bonus: a failure is reported, never thrown, so the invoice is still saved.
+ */
+function readFile_(bytes, ext) {
+  if (!CONFIG.DATE_FROM_FILE && !CONFIG.SPLIT_BY_TYPE) return { text: '', error: null };
+  try {
+    return { text: fileText_(bytes, ext), error: null };
+  } catch (err) {
+    return { text: '', error: InvoiceLib.truncate(errorText_(err), 120) };
+  }
+}
+
+/**
+ * The invoice's own date from the file's text; the day the email arrived when it has none.
  * -> {date: 'YYYY-MM-DD', how: 'label' | 'only' | 'none' | 'error' | 'off', error}
  */
-function invoiceDate_(bytes, part, emailDate) {
+function invoiceDate_(read, emailDate) {
   if (!CONFIG.DATE_FROM_FILE) return { date: emailDate, how: 'off' };
-  try {
-    var found = InvoiceLib.findInvoiceDate(fileText_(bytes, part.ext), emailDate, MAX_INVOICE_AGE_DAYS);
-    return found || { date: emailDate, how: 'none' };
-  } catch (err) {
-    // Reading the date is a bonus: never lose the invoice over it.
-    return { date: emailDate, how: 'error', error: InvoiceLib.truncate(errorText_(err), 120) };
-  }
+  if (read.error) return { date: emailDate, how: 'error', error: read.error };
+  return InvoiceLib.findInvoiceDate(read.text, emailDate, MAX_INVOICE_AGE_DAYS) || { date: emailDate, how: 'none' };
 }
 
 function dateNote_(T, dated) {
@@ -814,11 +845,25 @@ function fileText_(bytes, ext) {
 
 function summaryData_(ctx, month) {
   var monthId = ctx.rootId ? findChildFolder_(ctx.rootId, month) : null;
-  var count = function (category) {
-    if (!monthId) return 0;
-    var id = findChildFolder_(monthId, categoryName_(category));
-    return id ? listFiles_(id).length : 0;
-  };
+  // Files per document type folder, plus any directly in incoming/outgoing (saved with SPLIT_BY_TYPE off).
+  var totals = { incoming: 0, outgoing: 0 };
+  var byType = {};
+  InvoiceLib.DOC_TYPES.forEach(function (type) {
+    byType[type] = { incoming: 0, outgoing: 0 };
+  });
+  ['incoming', 'outgoing'].forEach(function (category) {
+    var catId = monthId ? findChildFolder_(monthId, categoryName_(category)) : null;
+    if (!catId) return;
+    var loose = listFiles_(catId).length;
+    byType.other[category] += loose;
+    totals[category] += loose;
+    InvoiceLib.DOC_TYPES.forEach(function (type) {
+      var id = findChildFolder_(catId, CONFIG.DOC_TYPE_FOLDERS[type]);
+      var n = id ? listFiles_(id).length : 0;
+      byType[type][category] += n;
+      totals[category] += n;
+    });
+  });
   var link = function (id) {
     return id && id.indexOf('run:') !== 0 ? InvoiceLib.gmailLink(id, ctx.owner) : '';
   };
@@ -829,8 +874,9 @@ function summaryData_(ctx, month) {
   var folderId = monthId || ctx.rootId;
   return {
     monthKey: month,
-    incomingCount: count('incoming'),
-    outgoingCount: count('outgoing'),
+    incomingCount: totals.incoming,
+    outgoingCount: totals.outgoing,
+    byType: CONFIG.SPLIT_BY_TYPE ? byType : null,
     folderUrl: folderId ? InvoiceLib.driveFolderLink(folderId) : '',
     linkOnly: entries
       .filter(function (e) {
@@ -1077,6 +1123,7 @@ function baseContext_(state, opts) {
     rootId: null,
     planOptions: null,
     folders: {},
+    folderIds: {},
     files: {},
     logs: {},
     dirty: {},

@@ -103,9 +103,9 @@ test('dryRun before setup changes nothing and prints what it would save', () => 
   const out = env.logs.join('\n');
   const d = (id) => t.dateStr(Number(env.messages.get(id).msg.internalDate));
   const m = (id) => d(id).slice(0, 7);
-  assert.ok(out.includes(`חשבוניות/${m('out')}/יוצאות/${d('out')}_נגריית-כהן_חשבונית-1023.pdf`), out);
-  assert.ok(out.includes(`חשבוניות/${m('supplier')}/נכנסות/${d('supplier')}_עצים-בע״מ_INV-555.pdf`), out);
-  assert.ok(out.includes(`חשבוניות/${m('viaMorning')}/נכנסות/${d('viaMorning')}_צבעי-השרון_77.pdf`), out);
+  assert.ok(out.includes(`חשבוניות/${m('out')}/יוצאות/חשבונית מס קבלה/${d('out')}_נגריית-כהן_חשבונית-1023.pdf`), out);
+  assert.ok(out.includes(`חשבוניות/${m('supplier')}/נכנסות/חשבונית מס/${d('supplier')}_עצים-בע״מ_INV-555.pdf`), out);
+  assert.ok(out.includes(`חשבוניות/${m('viaMorning')}/נכנסות/קבלה/${d('viaMorning')}_צבעי-השרון_77.pdf`), out);
   assert.ok(out.includes('shop@paint.co.il'), 'explains the Reply-To decision');
   assert.ok(/\[קישור בלבד · נכנסת\].*חברת החשמל/.test(out), out);
   assert.ok(/\[דילוג\].*הצעת מחיר 12/.test(out), 'quote is skipped');
@@ -145,8 +145,10 @@ test('runDaily files invoices by month and category and labels the emails', () =
   const d = (id) => t.dateStr(Number(env.messages.get(id).msg.internalDate));
   const m = (id) => d(id).slice(0, 7);
 
-  assert.deepEqual(t.filesIn(`חשבוניות/${m('out')}/יוצאות`), [`${d('out')}_נגריית-כהן_חשבונית-1023.pdf`]);
-  const incoming = [...new Set([m('supplier'), m('viaMorning')])].flatMap((mm) => t.filesIn(`חשבוניות/${mm}/נכנסות`));
+  assert.deepEqual(t.filesIn(`חשבוניות/${m('out')}/יוצאות/חשבונית מס קבלה`), [`${d('out')}_נגריית-כהן_חשבונית-1023.pdf`]);
+  assert.deepEqual(t.filesIn(`חשבוניות/${m('supplier')}/נכנסות/חשבונית מס`), [`${d('supplier')}_עצים-בע״מ_INV-555.pdf`]);
+  assert.deepEqual(t.filesIn(`חשבוניות/${m('viaMorning')}/נכנסות/קבלה`), [`${d('viaMorning')}_צבעי-השרון_77.pdf`]);
+  const incoming = [...new Set([m('supplier'), m('viaMorning')])].flatMap((mm) => t.filesUnder(`חשבוניות/${mm}/נכנסות`));
   assert.deepEqual(incoming.sort(), [`${d('supplier')}_עצים-בע״מ_INV-555.pdf`, `${d('viaMorning')}_צבעי-השרון_77.pdf`].sort());
   assert.equal(env.files.filter((f) => f.mimeType !== 'application/vnd.google-apps.folder').length, 3);
 
@@ -202,7 +204,7 @@ test('a different invoice that ends up with the same file name gets _2', () => {
   t.run('setup()');
   t.run('runDaily()');
   const d = t.dateStr(when);
-  assert.deepEqual(t.filesIn(`חשבוניות/${d.slice(0, 7)}/נכנסות`), [`${d}_Wood_inv.pdf`, `${d}_Wood_inv_2.pdf`]);
+  assert.deepEqual(t.filesIn(`חשבוניות/${d.slice(0, 7)}/נכנסות/אחר`), [`${d}_Wood_inv.pdf`, `${d}_Wood_inv_2.pdf`]);
   const contents = t.env.files.filter((f) => f.bytes).map((f) => f.bytes.toString()).sort();
   assert.deepEqual(contents, ['AAA', 'BBB']);
 });
@@ -228,7 +230,7 @@ test('a manually labelled old email is collected even though it never matched th
   const old = ago(200);
   t.addMessage({ id: 'old', date: old, from: 'רו"ח <cpa@office.co.il>', subject: 'מסמך', labels: [MANUAL], attachments: [{ filename: 'scan.pdf', content: 'OLD' }] });
   t.run('runDaily()');
-  assert.deepEqual(t.filesIn(`חשבוניות/${monthOf(old)}/נכנסות`), [`${t.dateStr(old)}_רו״ח_scan.pdf`]);
+  assert.deepEqual(t.filesIn(`חשבוניות/${monthOf(old)}/נכנסות/אחר`), [`${t.dateStr(old)}_רו״ח_scan.pdf`]);
   assert.ok(t.labelsOf('old').includes(PROCESSED));
 });
 
@@ -326,14 +328,14 @@ test("an invoice dated last month that arrives this month goes to last month's f
   t.run('dryRun()');
   const prev = monthOf(invoiceDay);
   const name = `${isoDay(invoiceDay)}_Wood_inv-77.pdf`;
-  assert.ok(t.env.logs.join('\n').includes(`חשבוניות/${prev}/נכנסות/${name}`), t.env.logs.join('\n'));
+  assert.ok(t.env.logs.join('\n').includes(`חשבוניות/${prev}/נכנסות/חשבונית מס/${name}`), t.env.logs.join('\n'));
   assert.ok(t.env.logs.join('\n').includes(`תאריך החשבונית: ${isoDay(invoiceDay)} (מתוך הקובץ)`));
   assert.equal(t.env.files.length, 0, 'dry run leaves nothing behind in Drive');
 
   t.run('setup()');
   t.run('runDaily()');
-  assert.deepEqual(t.filesIn(`חשבוניות/${prev}/נכנסות`), [name]);
-  assert.deepEqual(t.filesIn(`חשבוניות/${monthOf(arrived)}/נכנסות`), []);
+  assert.deepEqual(t.filesIn(`חשבוניות/${prev}/נכנסות/חשבונית מס`), [name]);
+  assert.deepEqual(t.filesUnder(`חשבוניות/${monthOf(arrived)}`), []);
   assert.equal(tempDocsLeft(t), 0);
 });
 
@@ -358,7 +360,7 @@ test("an invoice that arrives after its month's summary went out is listed as la
   t.env.props.set('STATE', JSON.stringify(st));
 
   t.run('sendMonthlySummary({ triggerUid: "monthly" })');
-  assert.deepEqual(t.filesIn(`חשבוניות/${prev2}/נכנסות`), [`${isoDay(invoiceDay)}_נגרות-השרון_12.pdf`]);
+  assert.deepEqual(t.filesIn(`חשבוניות/${prev2}/נכנסות/אחר`), [`${isoDay(invoiceDay)}_נגרות-השרון_12.pdf`]);
   const mail = t.env.sent[0];
   assert.equal(mail.cc, 'cpa@office.co.il');
   assert.ok(mail.htmlBody.includes('חשבוניות שהגיעו באיחור לחודשים קודמים (1)'), mail.htmlBody);
@@ -371,22 +373,57 @@ test('a file with no readable date is filed by the email date and listed for che
   t.env.ocrFails = true; // and reading this one fails outright
   t.run('runDaily()');
   const m = monthOf(Number(t.env.messages.get(ids.supplier).msg.internalDate));
-  assert.ok(t.filesIn(`חשבוניות/${m}/נכנסות`).some((n) => n.endsWith('INV-555.pdf')), 'still saved');
+  assert.ok(t.filesUnder(`חשבוניות/${m}/נכנסות`).some((n) => n.endsWith('INV-555.pdf')), 'still saved');
   const log = [...t.env.props.keys()].filter((k) => k.startsWith('LOG_')).flatMap((k) => JSON.parse(t.env.props.get(k)));
   assert.deepEqual(log.filter((e) => e.type === 'nodate').map((e) => e.id).sort(), [ids.out, ids.supplier, ids.viaMorning].sort());
   assert.ok(t.env.logs.some((l) => l.includes('לא הצלחתי לקרוא את הקובץ (Drive: conversion failed)')));
 });
 
-test('DATE_FROM_FILE = false files by the email date without reading the files', () => {
+test('with DATE_FROM_FILE and SPLIT_BY_TYPE off, files are filed by the email date without being read', () => {
   const t = createEnv({ owner: OWNER, now: NOW });
   seedMailbox(t);
   t.run('CONFIG.DATE_FROM_FILE = false');
+  t.run('CONFIG.SPLIT_BY_TYPE = false');
   t.run('setup()');
   t.run('runDaily()');
   assert.equal(t.env.calls.ocr, 0);
   assert.equal(t.env.files.filter((f) => f.bytes).length, 3);
   const log = [...t.env.props.keys()].filter((k) => k.startsWith('LOG_')).flatMap((k) => JSON.parse(t.env.props.get(k)));
   assert.ok(!log.some((e) => e.type === 'nodate'));
+});
+
+// -------------------------------------------------------------- document type
+
+test('each document goes to the folder of its type, read from the file itself', () => {
+  const t = createEnv({ owner: OWNER, now: NOW });
+  const when = ago(3);
+  // One email, two documents: the subject only fits one of them.
+  t.addMessage({
+    id: 'two',
+    date: when,
+    from: 'עצים בע"מ <billing@wood.co.il>',
+    subject: 'חשבונית מס קבלה',
+    attachments: [
+      { filename: 'doc1.pdf', content: `חשבונית מס 555\nתאריך: ${ddmmyyyy(when)}` },
+      { filename: 'doc2.pdf', content: `קבלה 901\nתאריך: ${ddmmyyyy(when)}\nעבור חשבונית מס 555` },
+    ],
+  });
+  t.addMessage({
+    id: 'credit',
+    date: when + 1000,
+    from: 'עצים בע"מ <billing@wood.co.il>',
+    subject: 'חשבונית זיכוי 12',
+    attachments: [{ filename: 'credit.pdf', content: `חשבונית מס זיכוי 12\nתאריך: ${ddmmyyyy(when)}` }],
+  });
+  t.run('setup()');
+  t.run('runDaily()');
+  const base = `חשבוניות/${monthOf(when)}/נכנסות`;
+  const d = isoDay(when);
+  assert.deepEqual(t.filesIn(`${base}/חשבונית מס`), [`${d}_עצים-בע״מ_doc1.pdf`]);
+  assert.deepEqual(t.filesIn(`${base}/קבלה`), [`${d}_עצים-בע״מ_doc2.pdf`]);
+  assert.deepEqual(t.filesIn(`${base}/חשבונית זיכוי`), [`${d}_עצים-בע״מ_credit.pdf`]);
+  assert.deepEqual(t.filesIn(`${base}/חשבונית מס קבלה`), []);
+  assert.equal(t.env.calls.ocr, 3, 'each file is read once, for both its date and its type');
 });
 
 // ------------------------------------------------------------------ summary
@@ -411,6 +448,7 @@ test('monthly summary: catches up, counts files, lists link-only mail, cc the ac
   assert.ok(mail.htmlBody.includes('<td style="padding:6px 8px;border:1px solid #dadce0;text-align:right;vertical-align:top"><b>2</b></td>'), 'incoming = 2');
   assert.ok(mail.htmlBody.includes('<b>1</b>'), 'outgoing = 1');
   assert.ok(mail.htmlBody.includes('חברת החשמל'), 'link-only listed');
+  for (const type of ['חשבונית מס', 'חשבונית מס קבלה', 'קבלה']) assert.ok(mail.htmlBody.includes(`>${type}</td>`), type);
   assert.ok(mail.htmlBody.includes('https://mail.google.com/mail/?authuser=owner%40gmail.com#all/link'));
   assert.ok(mail.htmlBody.includes('https://drive.google.com/drive/folders/'));
   assert.ok(!mail.htmlBody.includes('לא הסתיים'), 'not flagged as incomplete');
