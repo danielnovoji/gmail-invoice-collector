@@ -47,23 +47,23 @@ test('sanitizeName handles empty and null input', () => {
   assert.equal(L.sanitizeName('///'), '');
 });
 
-test('buildFileName follows YYYY-MM-DD_sender_original.pdf', () => {
+test('buildFileName follows DD.MM.YYYY_sender_original.pdf', () => {
   assert.equal(
     L.buildFileName({ dateStr: '2026-11-03', senderName: 'חברת החשמל', senderEmail: 'x@iec.co.il', originalName: 'חשבון 11/2026.pdf', ext: 'pdf' }),
-    '2026-11-03_חברת-החשמל_חשבון-11-2026.pdf'
+    '03.11.2026_חברת-החשמל_חשבון-11-2026.pdf'
   );
 });
 
 test('buildFileName falls back to the email address and to "document"', () => {
   assert.equal(
     L.buildFileName({ dateStr: '2026-11-03', senderName: '', senderEmail: 'billing@supplier.co.il', originalName: '', ext: 'pdf' }),
-    '2026-11-03_billing@supplier.co.il_document.pdf'
+    '03.11.2026_billing@supplier.co.il_document.pdf'
   );
 });
 
 test('buildFileName normalises the extension', () => {
-  assert.equal(L.buildFileName({ dateStr: '2026-01-01', senderName: 'A', originalName: 'scan.JPEG', ext: 'jpg' }), '2026-01-01_A_scan.jpg');
-  assert.equal(L.buildFileName({ dateStr: '2026-01-01', senderName: 'A', originalName: 'INV-7.PDF', ext: 'pdf' }), '2026-01-01_A_INV-7.pdf');
+  assert.equal(L.buildFileName({ dateStr: '2026-01-01', senderName: 'A', originalName: 'scan.JPEG', ext: 'jpg' }), '01.01.2026_A_scan.jpg');
+  assert.equal(L.buildFileName({ dateStr: '2026-01-01', senderName: 'A', originalName: 'INV-7.PDF', ext: 'pdf' }), '01.01.2026_A_INV-7.pdf');
 });
 
 test('buildFileName keeps names to a sane length', () => {
@@ -204,12 +204,12 @@ test('planMessage saves a supplier PDF as incoming with the right name and month
   assert.equal(p.action, 'save');
   assert.equal(p.category, 'incoming');
   assert.equal(p.monthKey, '2026-11');
-  assert.deepEqual(p.files.map((f) => f.name), ['2026-11-03_Wood-Supplier_INV-1001.pdf']);
+  assert.deepEqual(p.files.map((f) => f.name), ['03.11.2026_Wood-Supplier_INV-1001.pdf']);
 });
 
 test('planMessage gives two attachments with the same name distinct names', () => {
   const p = L.planMessage(info({ parts: [pdf('a.pdf'), pdf('a.pdf')] }), OPTS);
-  assert.deepEqual(p.files.map((f) => f.name), ['2026-11-03_Wood-Supplier_a.pdf', '2026-11-03_Wood-Supplier_a_2.pdf']);
+  assert.deepEqual(p.files.map((f) => f.name), ['03.11.2026_Wood-Supplier_a.pdf', '03.11.2026_Wood-Supplier_a_2.pdf']);
 });
 
 test('planMessage files a Morning copy as outgoing', () => {
@@ -284,6 +284,19 @@ test('buildSearchQueries supports newer_than and no outgoing senders', () => {
 
 // ------------------------------------------------------------------- dates
 
+test('dates are shown and named day first, and typed either way', () => {
+  assert.equal(L.displayDate('2026-11-30'), '30/11/2026');
+  assert.equal(L.fileDate('2026-11-30'), '30.11.2026');
+  assert.equal(L.parseUserDate('01/01/2026'), '2026-01-01');
+  assert.equal(L.parseUserDate(' 1.1.2026 '), '2026-01-01');
+  assert.equal(L.parseUserDate('2026-01-01'), '2026-01-01');
+  assert.equal(L.parseUserDate('31/02/2026'), null);
+  assert.equal(L.parseUserDate('Jan 1'), null);
+  assert.equal(L.dayFirstFileName('2026-11-30_עצים_INV-5.pdf'), '30.11.2026_עצים_INV-5.pdf');
+  assert.equal(L.dayFirstFileName('30.11.2026_עצים_INV-5.pdf'), null, 'already day first');
+  assert.equal(L.dayFirstFileName('2026-11-30.pdf'), null, 'not one of ours');
+});
+
 test('month helpers', () => {
   assert.equal(L.monthKey('2026-11-14'), '2026-11');
   assert.equal(L.previousMonthKey('2026-11-01'), '2026-10');
@@ -341,9 +354,10 @@ test('validateConfig reports bad values', () => {
   bad.SUMMARY_DAY = 31;
   bad.DATE_FROM_FILE = 'yes';
   bad.SPLIT_BY_TYPE = 1;
+  bad.COLLECT_FROM = '31/02/2026';
   bad.DOC_TYPE_FOLDERS.receipt = bad.DOC_TYPE_FOLDERS.taxInvoice;
   const problems = L.validateConfig(bad);
-  ['DAILY_HOUR', 'FILE_TYPES', 'ACCOUNTANT_EMAIL', 'OUTGOING_SENDERS', 'LABELS', 'FOLDERS.ROOT', 'EXPECTED_ACCOUNT', 'SUMMARY_DAY', 'DATE_FROM_FILE', 'SPLIT_BY_TYPE', 'DOC_TYPE_FOLDERS.receipt'].forEach((key) =>
+  ['DAILY_HOUR', 'FILE_TYPES', 'ACCOUNTANT_EMAIL', 'OUTGOING_SENDERS', 'LABELS', 'FOLDERS.ROOT', 'EXPECTED_ACCOUNT', 'SUMMARY_DAY', 'DATE_FROM_FILE', 'SPLIT_BY_TYPE', 'DOC_TYPE_FOLDERS.receipt', 'COLLECT_FROM'].forEach((key) =>
     assert.ok(problems.some((p) => p.indexOf(key) === 0), key + ' not reported in ' + JSON.stringify(problems))
   );
 });
@@ -441,7 +455,7 @@ test('buildSummary lists late invoices and invoices with no date', () => {
   assert.ok(s.html.includes('נובמבר 2026'));
   assert.ok(s.html.includes('עצים &lt;a@b.co.il&gt;'));
   assert.ok(s.html.includes('חשבוניות שלא נמצא בהן תאריך (1)'));
-  assert.ok(s.text.includes('2026-11-28 | נובמבר 2026 | נכנסת'));
+  assert.ok(s.text.includes('28/11/2026 | נובמבר 2026 | נכנסת'));
   const empty = L.buildSummary({ monthKey: '2026-12' }, 'he');
   assert.ok(!empty.html.includes('באיחור') && !empty.html.includes('לא נמצא בהן תאריך'), 'sections only when needed');
 });

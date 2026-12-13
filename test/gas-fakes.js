@@ -260,6 +260,14 @@ function createEnv(opts = {}) {
         env.files.push(f);
         return { id: f.id, name: f.name };
       },
+      update: (resource, id, blob, o = {}) => {
+        const f = env.files.find((x) => x.id === id);
+        if (!f) throw new Error('File not found: ' + id);
+        if (resource && resource.name) f.name = resource.name;
+        if (o.removeParents) f.parents = f.parents.filter((p) => !o.removeParents.split(',').includes(p));
+        if (o.addParents) f.parents.push(...o.addParents.split(','));
+        return { id: f.id, name: f.name };
+      },
       remove: (id) => {
         const i = env.files.findIndex((x) => x.id === id);
         if (i < 0) throw new Error('File not found: ' + id);
@@ -268,9 +276,16 @@ function createEnv(opts = {}) {
     },
   };
 
-  // Only the Drive export endpoint, which the script calls to read a temporary Doc as text.
+  // Only the Drive endpoints the script calls: export a temporary Doc as text, download a saved file.
   const UrlFetchApp = {
     fetch: (url, o) => {
+      const authed = !!(o && o.headers && o.headers.Authorization === 'Bearer fake-token');
+      const media = /^https:\/\/www\.googleapis\.com\/drive\/v3\/files\/([^/?]+)\?alt=media$/.exec(url);
+      if (media) {
+        const f = env.files.find((x) => x.id === decodeURIComponent(media[1]));
+        const ok = authed && !!(f && f.bytes);
+        return { getResponseCode: () => (ok ? 200 : 404), getContent: () => (ok ? toSigned(f.bytes) : []), getContentText: () => (ok ? '' : 'Not Found') };
+      }
       const m = /^https:\/\/www\.googleapis\.com\/drive\/v3\/files\/([^/?]+)\/export\?mimeType=text%2Fplain$/.exec(url);
       const f = m && env.files.find((x) => x.id === decodeURIComponent(m[1]));
       const ok = !!(f && f.text != null && o && o.headers && o.headers.Authorization === 'Bearer fake-token');

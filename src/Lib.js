@@ -238,13 +238,13 @@ var InvoiceLib = (function () {
     return out;
   }
 
-  /** YYYY-MM-DD_sender_original-name.ext */
+  /** DD.MM.YYYY_sender_original-name.ext (dateStr is YYYY-MM-DD) */
   function buildFileName(p) {
     var ext = normalizeExt(p.ext) || extFromName(p.originalName) || 'pdf';
     var stem = String(p.originalName || '').trim().replace(/\.[A-Za-z0-9]{1,5}$/, '');
     var sender = sanitizeName(p.senderName, 40) || sanitizeName(p.senderEmail, 40) || 'unknown';
     var file = sanitizeName(stem, 80) || 'document';
-    return p.dateStr + '_' + sender + '_' + file + '.' + ext;
+    return fileDate(p.dateStr) + '_' + sender + '_' + file + '.' + ext;
   }
 
   /** name.pdf -> name_2.pdf, name_3.pdf ... until it is not in `taken`. */
@@ -436,6 +436,35 @@ var InvoiceLib = (function () {
     var y = Math.floor(total / 12);
     var m = total - y * 12 + 1;
     return y + '-' + (m < 10 ? '0' : '') + m;
+  }
+
+  // Dates are kept as YYYY-MM-DD inside (they compare and sort as text) and shown day first.
+
+  /** '2026-11-30' -> '30/11/2026' */
+  function displayDate(iso) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+    return m ? m[3] + '/' + m[2] + '/' + m[1] : String(iso || '');
+  }
+
+  /** '2026-11-30' -> '30.11.2026' (file names can't contain "/") */
+  function fileDate(iso) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+    return m ? m[3] + '.' + m[2] + '.' + m[1] : String(iso || '');
+  }
+
+  /** A date typed in CONFIG: '01/01/2026', '1.1.2026' or '2026-01-01' -> '2026-01-01', or null. */
+  function parseUserDate(value) {
+    var s = String(value == null ? '' : value).trim();
+    var m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s);
+    if (m) return (calendarDate(+m[1], +m[2], +m[3]) || {}).iso || null;
+    m = /^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/.exec(s);
+    return m ? (calendarDate(+m[3], +m[2], +m[1]) || {}).iso || null : null;
+  }
+
+  /** A file name in the old year-first format, '2026-11-30_x.pdf' -> '30.11.2026_x.pdf'; otherwise null. */
+  function dayFirstFileName(name) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})(_.*)$/.exec(String(name || ''));
+    return m ? m[3] + '.' + m[2] + '.' + m[1] + m[4] : null;
   }
 
   /** The month before the month of `dateStr`. */
@@ -716,6 +745,10 @@ var InvoiceLib = (function () {
     }
     if (typeof c.DATE_FROM_FILE !== 'boolean') p.push('DATE_FROM_FILE: true/false');
     if (typeof c.SPLIT_BY_TYPE !== 'boolean') p.push('SPLIT_BY_TYPE: true/false');
+    var cf = c.COLLECT_FROM;
+    if (cf != null && cf !== '') {
+      if (!parseUserDate(cf)) p.push("COLLECT_FROM: תאריך כמו '01/01/2026', או ריק / a date like '01/01/2026', or ''");
+    }
     var tf = c.DOC_TYPE_FOLDERS || {};
     var typeNames = {};
     DOC_TYPES.forEach(function (k) {
@@ -826,6 +859,7 @@ var InvoiceLib = (function () {
       openEmail: 'פתיחה ב-Gmail',
       footer: 'המייל נשלח אוטומטית מסקריפט איסוף החשבוניות.',
       mailerName: 'איסוף חשבוניות',
+      collectDoneSubject: 'איסוף החשבוניות מהמיילים הישנים הסתיים',
       runErrorSubject: '(שגיאה כללית בריצה)',
       log: {
         servicesMissing:
@@ -925,6 +959,37 @@ var InvoiceLib = (function () {
         uninstallDone: function (n) {
           return 'נמחקו ' + n + ' triggers. הקבצים ב-Drive והתוויות ב-Gmail נשארו.';
         },
+        collectFromMissing: "כתבו ב-COLLECT_FROM שב-CONFIG מאיזה תאריך לאסוף, למשל '01/01/2026', שמרו והריצו שוב.",
+        collectNeedsSetup: 'הריצו קודם setup().',
+        collectStarted: function (from) {
+          return (
+            'אוסף מיילים מ-' + from + ' ועד היום. הריצה הזו עובדת כמה דקות, ואחריה העבודה ממשיכה לבד, ריצה כל דקה. ' +
+            'אם יש הרבה מיילים, היא ממשיכה גם בימים הבאים. כשהיא תסתיים יגיע אליך מייל.'
+          );
+        },
+        collectDone: function (from, n) {
+          return 'סיימתי לאסוף את המיילים מ-' + from + ' ועד היום. נשמרו ' + n + ' קבצים חדשים.';
+        },
+        tidyNoFolder: 'תיקיית החשבוניות עוד לא קיימת. הריצו קודם setup().',
+        tidyMoved: function (path) {
+          return 'הועבר: ' + path;
+        },
+        tidyRenamed: function (path) {
+          return 'שם חדש: ' + path;
+        },
+        tidyFailed: function (name, msg) {
+          return 'לא הצלחתי לסדר את ' + name + ' (' + msg + '). הקובץ נשאר כמו שהיה.';
+        },
+        tidyMore: function (s) {
+          return 'עד עכשיו הועברו ' + s.moved + ' קבצים ושונה השם של ' + s.renamed + '. נשארו עוד ' + s.left + ', הריצו שוב את tidyOldFiles.';
+        },
+        tidyDone: function (s) {
+          return (
+            'הסידור הסתיים: הועברו ' + s.moved + ' קבצים לתיקיות לפי סוג, ושונה השם של ' + s.renamed + ' קבצים לתאריך יום.חודש.שנה.' +
+            (s.other ? ' ' + s.other + ' מהקבצים שהועברו הם ב"אחר", כי לא כתוב בהם איזה סוג מסמך הם. כדאי להציץ בהם.' : '') +
+            (s.failed ? ' ' + s.failed + ' קבצים לא סודרו ונשארו כמו שהיו (פרטים למעלה).' : '')
+          );
+        },
         summarySent: function (m, to) {
           return 'הסיכום של ' + m + ' נשלח אל ' + to;
         },
@@ -967,6 +1032,7 @@ var InvoiceLib = (function () {
       openEmail: 'Open in Gmail',
       footer: 'Sent automatically by the invoice collector script.',
       mailerName: 'Invoice collector',
+      collectDoneSubject: 'Finished collecting invoices from older emails',
       runErrorSubject: '(general run error)',
       log: {
         servicesMissing:
@@ -1065,6 +1131,37 @@ var InvoiceLib = (function () {
         },
         uninstallDone: function (n) {
           return 'Deleted ' + n + ' triggers. Drive files and Gmail labels were kept.';
+        },
+        collectFromMissing: "Set COLLECT_FROM in CONFIG to the date to collect from, e.g. '01/01/2026', save, and run this again.",
+        collectNeedsSetup: 'Run setup() first.',
+        collectStarted: function (from) {
+          return (
+            'Collecting emails from ' + from + ' until today. This run works for a few minutes, then the work continues by itself, a run every minute. ' +
+            "If there's a lot of mail it carries on over the next days. You'll get an email when it's done."
+          );
+        },
+        collectDone: function (from, n) {
+          return 'Finished collecting emails from ' + from + ' until today. ' + n + ' new files were saved.';
+        },
+        tidyNoFolder: "The invoice folder doesn't exist yet. Run setup() first.",
+        tidyMoved: function (path) {
+          return 'Moved: ' + path;
+        },
+        tidyRenamed: function (path) {
+          return 'Renamed: ' + path;
+        },
+        tidyFailed: function (name, msg) {
+          return "Couldn't tidy " + name + ' (' + msg + '). It was left as it was.';
+        },
+        tidyMore: function (s) {
+          return 'So far ' + s.moved + ' files moved and ' + s.renamed + ' renamed; ' + s.left + ' are left. Run tidyOldFiles again.';
+        },
+        tidyDone: function (s) {
+          return (
+            'Tidy-up finished: ' + s.moved + ' files moved into type folders and ' + s.renamed + ' renamed to day-first dates.' +
+            (s.other ? ' ' + s.other + ' of the moved files went to "other" because they don\'t say what kind of document they are. Worth a look.' : '') +
+            (s.failed ? ' ' + s.failed + " files couldn't be tidied and were left as they were (details above)." : '')
+          );
         },
         summarySent: function (m, to) {
           return 'Summary for ' + m + ' sent to ' + to;
@@ -1191,12 +1288,12 @@ var InvoiceLib = (function () {
         table(
           [T.col.date, T.col.category, T.col.from, T.col.subject, ''],
           linkOnly.map(function (e) {
-            return [escapeHtml(e.date), escapeHtml(T.category[e.category] || ''), escapeHtml(e.from), escapeHtml(e.subject), openLink(e.link)];
+            return [escapeHtml(displayDate(e.date)), escapeHtml(T.category[e.category] || ''), escapeHtml(e.from), escapeHtml(e.subject), openLink(e.link)];
           })
         )
       );
       linkOnly.forEach(function (e) {
-        t.push('- ' + [e.date, T.category[e.category] || '', e.from, e.subject].join(' | ') + (e.link ? '\n  ' + e.link : ''));
+        t.push('- ' + [displayDate(e.date), T.category[e.category] || '', e.from, e.subject].join(' | ') + (e.link ? '\n  ' + e.link : ''));
       });
     }
 
@@ -1208,7 +1305,7 @@ var InvoiceLib = (function () {
           [T.col.invoiceDate, T.col.month, T.col.category, T.col.from, T.col.subject, ''],
           late.map(function (e) {
             return [
-              escapeHtml(e.date), escapeHtml(monthLabel(e.month, lang)), escapeHtml(T.category[e.category] || ''),
+              escapeHtml(displayDate(e.date)), escapeHtml(monthLabel(e.month, lang)), escapeHtml(T.category[e.category] || ''),
               escapeHtml(e.from), escapeHtml(e.subject), openLink(e.link),
             ];
           })
@@ -1216,7 +1313,7 @@ var InvoiceLib = (function () {
       );
       t.push('', T.lateTitle + ' (' + late.length + ')');
       late.forEach(function (e) {
-        t.push('- ' + [e.date, monthLabel(e.month, lang), T.category[e.category] || '', e.from, e.subject].join(' | ') + (e.link ? '\n  ' + e.link : ''));
+        t.push('- ' + [displayDate(e.date), monthLabel(e.month, lang), T.category[e.category] || '', e.from, e.subject].join(' | ') + (e.link ? '\n  ' + e.link : ''));
       });
     }
 
@@ -1227,13 +1324,13 @@ var InvoiceLib = (function () {
         table(
           [T.col.date, T.col.category, T.col.from, T.col.subject, ''],
           noDate.map(function (e) {
-            return [escapeHtml(e.date), escapeHtml(T.category[e.category] || ''), escapeHtml(e.from), escapeHtml(e.subject), openLink(e.link)];
+            return [escapeHtml(displayDate(e.date)), escapeHtml(T.category[e.category] || ''), escapeHtml(e.from), escapeHtml(e.subject), openLink(e.link)];
           })
         )
       );
       t.push('', T.noDateTitle + ' (' + noDate.length + ')');
       noDate.forEach(function (e) {
-        t.push('- ' + [e.date, T.category[e.category] || '', e.from, e.subject].join(' | ') + (e.link ? '\n  ' + e.link : ''));
+        t.push('- ' + [displayDate(e.date), T.category[e.category] || '', e.from, e.subject].join(' | ') + (e.link ? '\n  ' + e.link : ''));
       });
     }
 
@@ -1244,13 +1341,13 @@ var InvoiceLib = (function () {
         table(
           [T.col.date, T.col.from, T.col.subject, T.col.error, ''],
           errors.map(function (e) {
-            return [escapeHtml(e.date), escapeHtml(e.from), escapeHtml(e.subject), escapeHtml(e.error), openLink(e.link)];
+            return [escapeHtml(displayDate(e.date)), escapeHtml(e.from), escapeHtml(e.subject), escapeHtml(e.error), openLink(e.link)];
           })
         )
       );
       t.push('', T.errorsTitle + ' (' + errors.length + ')');
       errors.forEach(function (e) {
-        t.push('- ' + [e.date, e.from, e.subject, e.error].join(' | ') + (e.link ? '\n  ' + e.link : ''));
+        t.push('- ' + [displayDate(e.date), e.from, e.subject, e.error].join(' | ') + (e.link ? '\n  ' + e.link : ''));
       });
     }
 
@@ -1289,6 +1386,10 @@ var InvoiceLib = (function () {
     addMonths: addMonths,
     previousMonthKey: previousMonthKey,
     monthLabel: monthLabel,
+    displayDate: displayDate,
+    fileDate: fileDate,
+    parseUserDate: parseUserDate,
+    dayFirstFileName: dayFirstFileName,
     findInvoiceDate: findInvoiceDate,
     // document types
     DOC_TYPES: DOC_TYPES,

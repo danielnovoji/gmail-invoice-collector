@@ -14,17 +14,17 @@ There's no server and nothing to keep running on your computer. The script lives
 חשבוניות/
   2026-11/
     נכנסות/
-      חשבונית מס/        2026-11-03_עצים-בע״מ_INV-555.pdf
-      חשבונית מס קבלה/   2026-11-10_צבעי-השרון_77.pdf
-      קבלה/              2026-11-20_עצים-בע״מ_קבלה-901.pdf
+      חשבונית מס/        03.11.2026_עצים-בע״מ_INV-555.pdf
+      חשבונית מס קבלה/   10.11.2026_צבעי-השרון_77.pdf
+      קבלה/              20.11.2026_עצים-בע״מ_קבלה-901.pdf
     יוצאות/
-      חשבונית מס/        2026-11-02_נגריית-כהן_חשבונית-1023.pdf
-      חשבונית מס קבלה/   2026-11-15_נגריית-כהן_חשבונית-1031.pdf
+      חשבונית מס/        02.11.2026_נגריית-כהן_חשבונית-1023.pdf
+      חשבונית מס קבלה/   15.11.2026_נגריית-כהן_חשבונית-1031.pdf
 ```
 
 Inside incoming and outgoing, each kind of document gets its own folder: חשבונית מס (tax invoice), חשבונית מס קבלה (tax invoice and receipt in one), קבלה (receipt) and חשבונית זיכוי (credit note). That makes it hard for the accountant to count a tax invoice and its later receipt twice. Anything that doesn't say what it is, like a plain "Invoice", goes into `אחר` (other).
 
-`נכנסות` is incoming (invoices you received from suppliers) and `יוצאות` is outgoing (invoices you issued). Every file is named by date, sender and the original file name, so the folder sorts itself.
+`נכנסות` is incoming (invoices you received from suppliers) and `יוצאות` is outgoing (invoices you issued). Every file is named by the invoice date (day first, as 30.11.2026, because file names can't contain "/"), the sender and the original file name, so the folder sorts itself. Dates in the summary email are written day first too, as 30/11/2026. Month folders stay year first (2026-11) so they sort in order across years.
 
 The folder and label names are in Hebrew because it was built for an Israeli business. You can rename them in the settings.
 
@@ -115,6 +115,9 @@ Because it can only see files it created itself, anything you upload to the fold
 - It's built around Israeli invoicing (Morning, Hebrew keywords, Hebrew folder names), but nothing ties it to Israel. Change the keywords, the sender and the folder names and it works anywhere.
 - If Morning sends your copies from your own Gmail address, the script won't see them, because it skips mail you sent yourself. Set Morning to send from its own address instead.
 - On a Google Workspace account, the admin may need to allow internal Apps Script projects. The Hebrew guide includes a message you can send them.
+- The first run only reads the last 60 days of email (`FIRST_RUN_DAYS`). If a few older month folders show up anyway, that's because a recent email had an older invoice in it, and the invoice went to its own month. It's worth opening those files to check the date.
+- To collect older emails too, say from the start of the year, set `COLLECT_FROM: '01/01/2026'` (day/month/year) and run `collectFromDate()` once. It works for a few minutes, then carries on by itself every minute until it reaches today, and emails you when it's done. A free Gmail account gets about 90 minutes of automatic runs a day, so a big mailbox can take a couple of days. Emails it already collected are skipped, and old invoices found this way don't show up as "late" in the summary.
+- Files saved by an earlier version may sit directly in incoming/outgoing, or have year-first names (2026-11-30_...). Run `tidyOldFiles()` once: it moves them into the right type folders and renames them day first. If there are a lot, it stops at the time limit, so run it again until the log says it's done.
 - To stop it, run `uninstall()`. Your files and labels stay where they are.
 
 ## For developers

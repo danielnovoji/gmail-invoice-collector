@@ -8,6 +8,8 @@
  *    runDaily()           הריצה היומית (רצה לבד מה-trigger)
  *    sendMonthlySummary() הסיכום החודשי (רץ לבד ב-SUMMARY_DAY לחודש)
  *    uninstall()          מוחק את ה-triggers. הקבצים והתוויות נשארים.
+ *    collectFromDate()    אוסף גם מיילים ישנים, מהתאריך שב-COLLECT_FROM ועד היום
+ *    tidyOldFiles()       חד-פעמי: מסדר קבצים שנשמרו בגרסה קודמת (תיקיות לפי סוג, תאריך יום.חודש.שנה בשם)
  *  הוראות מלאות: README.he.md (עברית), README.md (English)
  */
 
@@ -96,6 +98,11 @@ const CONFIG = {
   SUMMARY_DAY: 5,
   SUMMARY_HOUR: 8, // שעת שליחת הסיכום, 0-23. עדיף אחרי DAILY_HOUR.
   FIRST_RUN_DAYS: 60, // כמה ימים אחורה לסרוק בריצה הראשונה
+
+  // ---- איסוף מיילים ישנים ----
+  // כדי לאסוף גם חשבוניות ממיילים ישנים יותר: כתבו כאן תאריך (יום/חודש/שנה), למשל '01/01/2026', שמרו,
+  // והריצו פעם אחת את collectFromDate(). מיילים שכבר נאספו לא נאספים שוב.
+  COLLECT_FROM: '',
 };
 // =============================== סוף CONFIG ===============================
 
@@ -105,7 +112,9 @@ var SUMMARY_BUDGET_MS = 180 * 1000; // catch-up processing before the monthly su
 var DRY_RUN_BUDGET_MS = 300 * 1000;
 var DRY_RUN_DAYS = 30;
 var MAX_ATTEMPTS = 3;
-var MAX_CONTINUATIONS_PER_DAY = 30;
+// Gmail accounts get 90 minutes of trigger run time a day: 15 continuations of up to ~4.5 minutes,
+// plus the daily run, stay under it. Whatever is left continues with the next day's run.
+var MAX_CONTINUATIONS_PER_DAY = 15;
 var CONTINUATION_DELAY_MS = 60 * 1000;
 var LOG_KEEP_MONTHS = 6;
 var MAX_LOG_ENTRIES_PER_MONTH = 400;
@@ -210,6 +219,10 @@ function runDaily() {
   } finally {
     try {
       flushLogs_(ctx);
+      if (state.backfill) {
+        state.backfill.files += ctx.stats.files;
+        if (done) finishBackfill_(ctx);
+      }
       // After a general failure, wait for tomorrow instead of retrying every minute.
       if (!done && !failure) scheduleContinuation_(state, ctx);
       saveState_(state);
@@ -269,7 +282,18 @@ function sendMonthlySummary(e) {
     MailApp.sendEmail(options);
     console.log(T.log.summarySent(month, options.cc ? ctx.owner + ', ' + options.cc : ctx.owner));
 
-    if (isTrigger) state.lastSummaryMonth = month;
+    if (isTrigger) {
+      state.lastSummaryMonth = month;
+      // When each month's summary went out, so later arrivals for that month can be listed as late.
+      state.summarySent = state.summarySent || {};
+      state.summarySent[month] = todayStr_(ctx.tz);
+      Object.keys(state.summarySent)
+        .sort()
+        .slice(0, -24)
+        .forEach(function (m) {
+          delete state.summarySent[m];
+        });
+    }
     if (locked) {
       pruneLogs_(month);
       if (!done && !failed) scheduleContinuation_(state, ctx);
@@ -279,6 +303,151 @@ function sendMonthlySummary(e) {
       saveState_(state);
       lock.releaseLock();
     }
+  }
+}
+
+/**
+ * Collects older emails too. Moves the scan back to CONFIG.COLLECT_FROM and starts right away;
+ * the work then continues by itself (a run every minute, then with the daily runs) until it
+ * reaches today, and an email says when it's done. Emails already collected are skipped, and
+ * invoices found this way are not listed as "late" in the monthly summary.
+ */
+function collectFromDate() {
+  checkEnvironment_();
+  var T = texts_();
+  var from = String(CONFIG.COLLECT_FROM || '').trim();
+  var fromIso = InvoiceLib.parseUserDate(from);
+  if (!fromIso) throw new Error(T.log.collectFromMissing);
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30 * 1000);
+  try {
+    var state = loadState_();
+    if (!state.cursor) throw new Error(T.log.collectNeedsSetup);
+    var fromMs = Utilities.parseDate(fromIso + ' 00:00:00', Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm:ss').getTime();
+    if (fromMs < state.cursor) state.cursor = fromMs;
+    state.backfill = { from: from, files: 0 };
+    saveState_(state);
+  } finally {
+    lock.releaseLock();
+  }
+  console.log(T.log.collectStarted(from));
+  runDaily();
+}
+
+/** Called when the scan started by collectFromDate() has reached today. */
+function finishBackfill_(ctx) {
+  var b = ctx.state.backfill;
+  ctx.state.backfill = null;
+  var T = ctx.T;
+  var link = ctx.rootId ? InvoiceLib.driveFolderLink(ctx.rootId) : '';
+  console.log(T.log.collectDone(b.from, b.files));
+  MailApp.sendEmail({
+    to: ctx.owner,
+    subject: T.collectDoneSubject,
+    body: T.log.collectDone(b.from, b.files) + (link ? '\n\n' + link : ''),
+    name: T.mailerName,
+  });
+}
+
+/**
+ * One-time tidy-up of files saved by an earlier version:
+ *  - files sitting directly in a month's incoming/outgoing folder (saved before SPLIT_BY_TYPE
+ *    existed) are read and moved into the folder for their type. The email subject isn't
+ *    available here, so a file whose text and name don't say what it is goes to "other";
+ *  - names in the old year-first format (2026-11-30_...) become day first (30.11.2026_...).
+ * With many files it stops before the time limit: run it again until the log says it's done.
+ * Safe to run any number of times.
+ */
+function tidyOldFiles() {
+  checkEnvironment_();
+  var T = texts_();
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30 * 1000);
+  try {
+    var rootId = rootFolderId_(loadState_(), false);
+    if (!rootId) {
+      console.log(T.log.tidyNoFolder);
+      return;
+    }
+    var deadline = Date.now() + RUN_BUDGET_MS;
+    var stats = { moved: 0, renamed: 0, other: 0, failed: 0, left: 0 };
+    var names = {}; // folder id -> names in it, to keep renamed files unique
+    var namesIn = function (folderId) {
+      if (!names[folderId]) {
+        names[folderId] = listFiles_(folderId).map(function (f) {
+          return f.name;
+        });
+      }
+      return names[folderId];
+    };
+    // Moves the file to toId (if different) with a day-first name; returns the name it ends up with.
+    var fix = function (f, fromId, toId) {
+      var name = InvoiceLib.uniqueName(InvoiceLib.dayFirstFileName(f.name) || f.name, namesIn(toId));
+      var opts = fromId !== toId ? { addParents: toId, removeParents: fromId } : {};
+      Drive.Files.update(name !== f.name ? { name: name } : {}, f.id, null, opts);
+      namesIn(toId).push(name);
+      if (name !== f.name) stats.renamed++;
+      return name;
+    };
+
+    childFolders_(rootId)
+      .filter(function (f) {
+        return /^\d{4}-\d{2}$/.test(f.name);
+      })
+      .forEach(function (month) {
+        ['incoming', 'outgoing'].forEach(function (category) {
+          var catId = findChildFolder_(month.id, categoryName_(category));
+          if (!catId) return;
+          var catPath = [CONFIG.FOLDERS.ROOT, month.name, categoryName_(category)].join('/');
+          // Files already in a type folder: only the name may need fixing.
+          childFolders_(catId).forEach(function (sub) {
+            listFiles_(sub.id).forEach(function (f) {
+              if (!InvoiceLib.dayFirstFileName(f.name)) return;
+              if (Date.now() > deadline) {
+                stats.left++;
+                return;
+              }
+              try {
+                var name = fix(f, sub.id, sub.id);
+                console.log(T.log.tidyRenamed(catPath + '/' + sub.name + '/' + name));
+              } catch (err) {
+                stats.failed++;
+                console.error(T.log.tidyFailed(f.name, errorText_(err)));
+              }
+            });
+          });
+          // Files directly in incoming/outgoing: into the folder for their type.
+          var typeIds = {};
+          listFiles_(catId).forEach(function (f) {
+            if (!CONFIG.SPLIT_BY_TYPE && !InvoiceLib.dayFirstFileName(f.name)) return;
+            if (Date.now() > deadline) {
+              stats.left++;
+              return;
+            }
+            try {
+              var toId = catId;
+              var path = catPath;
+              if (CONFIG.SPLIT_BY_TYPE) {
+                var read = readFile_(downloadFile_(f.id), InvoiceLib.attachmentExt(f.name, '') || 'pdf');
+                var type = InvoiceLib.documentType([read.text, f.name]);
+                if (!typeIds[type]) typeIds[type] = childFolder_(catId, CONFIG.DOC_TYPE_FOLDERS[type], true);
+                toId = typeIds[type];
+                path += '/' + CONFIG.DOC_TYPE_FOLDERS[type];
+                stats.moved++;
+                if (type === 'other') stats.other++;
+              }
+              var name = fix(f, catId, toId);
+              console.log((toId === catId ? T.log.tidyRenamed : T.log.tidyMoved)(path + '/' + name));
+            } catch (err) {
+              stats.failed++;
+              console.error(T.log.tidyFailed(f.name, errorText_(err)));
+            }
+          });
+        });
+      });
+    console.log(stats.left ? T.log.tidyMore(stats) : T.log.tidyDone(stats));
+  } finally {
+    lock.releaseLock();
   }
 }
 
@@ -401,7 +570,7 @@ function processMessage_(ctx, id, isManual) {
   ctx.current = info;
   var plan = InvoiceLib.planMessage(info, ctx.planOptions);
 
-  var head = (isManual ? '[' + T.log.manual + '] ' : '') + info.dateStr + ' | ' + fromLabel_(info.from) + ' | ' + info.subject;
+  var head = (isManual ? '[' + T.log.manual + '] ' : '') + InvoiceLib.displayDate(info.dateStr) + ' | ' + fromLabel_(info.from) + ' | ' + info.subject;
   var category = plan.category ? T.category[plan.category] : '';
   var note = plan.reason === 'outgoing-sender-not-mine' ? '\n    ' + T.log.foreignReplyTo(info.replyTo.join(', ')) : '';
 
@@ -477,10 +646,11 @@ function processMessage_(ctx, id, isManual) {
     if (dated.how === 'none' || dated.how === 'error') {
       addLogEntry_(ctx, month, Object.assign({ type: 'nodate', date: info.dateStr }, logBase));
     }
-    // The accountant already got this month's summary: list the file in the next one.
-    var sent = ctx.state.lastSummaryMonth;
-    if (sent && month <= sent) {
-      addLogEntry_(ctx, InvoiceLib.addMonths(sent, 1), Object.assign({ type: 'late', date: dated.date, month: month }, logBase));
+    // The email came after this month's summary went out: list the file in the next summary.
+    // (Not when it was already there before, e.g. when collecting older emails with collectFromDate.)
+    var sentOn = (ctx.state.summarySent || {})[month];
+    if (sentOn && info.dateStr >= sentOn) {
+      addLogEntry_(ctx, InvoiceLib.addMonths(ctx.state.lastSummaryMonth, 1), Object.assign({ type: 'late', date: dated.date, month: month }, logBase));
     }
   });
 
@@ -770,6 +940,26 @@ function folderFiles_(ctx, folder) {
   return out;
 }
 
+function childFolders_(parentId) {
+  var res = Drive.Files.list({
+    q: "'" + InvoiceLib.driveQueryEscape(parentId) + "' in parents and mimeType = '" + FOLDER_MIME + "' and trashed = false",
+    fields: 'files(id, name)',
+    pageSize: 1000,
+    spaces: 'drive',
+  });
+  return res.files || [];
+}
+
+/** The bytes of a file this script saved in Drive. */
+function downloadFile_(fileId) {
+  var res = UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(fileId) + '?alt=media', {
+    headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+    muteHttpExceptions: true,
+  });
+  if (res.getResponseCode() !== 200) throw new Error('Drive download HTTP ' + res.getResponseCode());
+  return res.getContent();
+}
+
 function listFiles_(folderId) {
   var files = [];
   var pageToken = null;
@@ -812,7 +1002,7 @@ function invoiceDate_(read, emailDate) {
 }
 
 function dateNote_(T, dated) {
-  if (dated.how === 'label' || dated.how === 'only') return T.log.dateFromFile(dated.date);
+  if (dated.how === 'label' || dated.how === 'only') return T.log.dateFromFile(InvoiceLib.displayDate(dated.date));
   if (dated.how === 'none') return T.log.dateNotFound;
   if (dated.how === 'error') return T.log.dateError(dated.error);
   return '';
@@ -987,6 +1177,9 @@ function monthLog_(ctx, month) {
 
 /** Adds or replaces (by type + id) an entry in a month's link/error log. */
 function addLogEntry_(ctx, month, entry) {
+  // Summaries only ever cover last month (late files are filed under the next summary's month),
+  // so notes about older months would never be read. Skipping them keeps storage small.
+  if (month < InvoiceLib.addMonths(InvoiceLib.monthKey(todayStr_(ctx.tz)), -1)) return;
   var log = monthLog_(ctx, month);
   for (var i = 0; i < log.length; i++) {
     if (log[i].type === entry.type && log[i].id === entry.id) {
